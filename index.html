@@ -190,6 +190,7 @@
 
 <script>
   let items = [];
+  let loaded = false;
   let saveTimer = null;   // Debounce, damit Tippen nicht bei jedem Zeichen sendet
 
   const eur = n => n.toLocaleString("de-DE", { style: "currency", currency: "EUR" });
@@ -206,15 +207,18 @@
       const res = await fetch("/api/items", { cache: "no-store" });
       if (!res.ok) throw new Error("HTTP " + res.status);
       items = await res.json();
+      if (!Array.isArray(items)) throw new Error("Ungültiges Datenformat");
+      loaded = true;
       setStatus("✔ Automatisch gespeichert", "linked");
     } catch (err) {
       items = [];
-      setStatus("⚠ Server nicht erreichbar – läuft „node server.js“?", "error");
+      setStatus("⚠ Laden fehlgeschlagen. Speichern gesperrt. Bitte Seite neu laden.", "error");
     }
   }
 
   // Automatisch im Hintergrund speichern (debounced)
   function save() {
+    if (!loaded) return;
     setStatus("Speichert …", "saving");
     clearTimeout(saveTimer);
     saveTimer = setTimeout(async () => {

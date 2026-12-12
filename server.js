@@ -10,7 +10,7 @@ const path = require("path");
 const PORT = process.env.PORT || 3000;
 const HOST = process.env.HOST || "127.0.0.1";
 const ROOT = __dirname;
-const DATA_FILE = path.join(ROOT, "data.json");
+const DATA_FILE = path.join(process.env.STATE_DIRECTORY || ROOT, "data.json");
 
 // Startdaten, falls noch keine data.json existiert
 const SEED = [
@@ -29,13 +29,34 @@ const MIME = {
 };
 
 async function readItems() {
+  let text;
   try {
-    const text = await fs.readFile(DATA_FILE, "utf8");
-    const data = JSON.parse(text);
-    return Array.isArray(data) ? data : SEED;
-  } catch {
-    await fs.writeFile(DATA_FILE, JSON.stringify(SEED, null, 2));
-    return SEED;
+    text = await fs.readFile(DATA_FILE, "utf8");
+  } catch (err) {
+    // Only the first successful save creates the file.
+    if (err.code === "ENOENT") return SEED;
+    throw err;
+  }
+  const items = JSON.parse(text);
+  if (!Array.isArray(items)) throw new Error("Ungültiges Datenformat");
+  return items;
+}
+
+async function writeItems(items) {
+  // Refuse to overwrite an unreadable or damaged file, even from an older tab.
+  await readItems();
+  const tmp = DATA_FILE + "." + require("crypto").randomUUID() + ".tmp";
+  const file = await fs.open(tmp, "wx", 0o600);
+  try {
+    try {
+      await file.writeFile(JSON.stringify(items, null, 2));
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await fs.rename(tmp, DATA_FILE);
+  } finally {
+    await fs.rm(tmp, { force: true });
   }
 }
 
@@ -83,7 +104,11 @@ const server = http.createServer(async (req, res) => {
   // --- API: Daten lesen/schreiben ---
   if (url.pathname === "/api/items") {
     if (req.method === "GET") {
-      return sendJson(res, 200, await readItems());
+      try {
+        return sendJson(res, 200, await readItems());
+      } catch {
+        return sendJson(res, 500, { error: "Daten konnten nicht geladen werden" });
+      }
     }
     if (req.method === "PUT" || req.method === "POST") {
       // Das Login-Cookie gilt fuer alle *.fabian-social.dev-Seiten: Schreiben nur als JSON
@@ -101,7 +126,11 @@ const server = http.createServer(async (req, res) => {
         const body = await readBody(req);
         const data = JSON.parse(body);
         if (!Array.isArray(data)) throw new Error("Erwarte ein Array");
-        await fs.writeFile(DATA_FILE, JSON.stringify(data, null, 2));
+        try {
+          await writeItems(data);
+        } catch {
+          return sendJson(res, 500, { error: "Speichern fehlgeschlagen" });
+        }
         return sendJson(res, 200, { ok: true, count: data.length });
       } catch (err) {
         return sendJson(res, 400, { ok: false, error: err.message });
